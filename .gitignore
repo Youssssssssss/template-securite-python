@@ -1,0 +1,19 @@
+# Secrets et données locales
+certs/
+logs/
+received/
+shared/
+agent_sandbox/
+*.part
+.env
+
+# Environnements et caches Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Sorties de tests / développement
+.test-tmp/
+.test-output.txt
+.tmp-certs/

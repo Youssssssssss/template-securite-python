@@ -1,0 +1,6 @@
+# LABCONSOLE n'utilise que la bibliothèque standard Python pour le serveur,
+# le protocole, l'agent, les transferts et le shell virtuel.
+#
+# Pillow n'est nécessaire que pour la commande `screenshot` lorsque l'agent
+# est lancé avec --allow-screenshot. Le serveur n'en a pas besoin.
+Pillow>=10.0
