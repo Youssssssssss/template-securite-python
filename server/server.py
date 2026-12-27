@@ -1,0 +1,265 @@
+"""Serveur TCP/TLS multi-sessions et routage du plan de contrôle.
+
+Le serveur :
+  * établit un contexte TLS (module standard ``ssl``, TLS 1.2+ — aucune crypto
+    maison),
+  * accepte les connexions et traite chaque client dans son propre thread,
+  * route les messages via :func:`_route`, une fonction **pure** (pas d'I/O
+    réseau) donc facilement testable.
+
+Conformément au périmètre du lab, seules des commandes du plan de contrôle sont
+exposées (``help``/``info``) : aucune exécution de commande système.
+"""
+
+from __future__ import annotations
+
+import hmac
+import socket
+import ssl
+import threading
+
+from shared.configuration import Config
+from shared.exceptions import FrameTooLargeError, IncompleteFrameError, ProtocolError
+from shared.logging_setup import setup_logging
+from shared.messages import Message, MessageType, make_error, make_response
+from shared.protocol import PROTOCOL_VERSION, recv_frame, send_frame
+from server.session import Session, SessionManager
+
+# Codes d'erreur spécifiques au routage serveur (en complément de shared.exceptions).
+ERR_AUTH_FAILED = "ERR_AUTH_FAILED"
+ERR_UNAUTHENTICATED = "ERR_UNAUTHENTICATED"
+ERR_UNKNOWN_COMMAND = "ERR_UNKNOWN_COMMAND"
+ERR_UNEXPECTED_TYPE = "ERR_UNEXPECTED_TYPE"
+
+# Commandes du plan de contrôle autorisées (jamais de commande système).
+ALLOWED_COMMANDS = ("help", "info")
+
+
+def build_tls_context(config: Config) -> ssl.SSLContext:
+    """Construit le contexte TLS côté serveur (TLS 1.2 minimum).
+
+    Si ``config.tls_ca`` est défini, l'authentification mutuelle est activée
+    (le certificat client devient obligatoire).
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(certfile=config.tls_cert, keyfile=config.tls_key)
+    if config.tls_ca:
+        context.load_verify_locations(cafile=config.tls_ca)
+        context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+
+def _run_control_command(command: str, session: Session, config: Config) -> dict:
+    """Exécute une commande du plan de contrôle et retourne sa charge utile."""
+    if command == "help":
+        return {
+            "commands": list(ALLOWED_COMMANDS),
+            "description": "plan de contrôle du lab — aucune commande système n'est exposée",
+        }
+    # command == "info"
+    return {
+        "server_version": PROTOCOL_VERSION,
+        "session_id": session.session_id,
+        "client_id": session.client_id,
+        "authenticated": session.authenticated,
+        "peer": session.peer,
+        "created_at": session.created_at,
+    }
+
+
+def _route(msg: Message, session: Session, config: Config) -> Message:
+    """Détermine la réponse à un message (fonction pure, sans I/O réseau).
+
+    Peut muter l'état de ``session`` (par exemple ``authenticated``), ce qui est
+    l'effet de bord documenté et attendu du routage.
+    """
+    rid = msg.request_id
+    sid = session.session_id
+
+    if msg.type is MessageType.HELLO:
+        session.client_id = msg.client_id or msg.payload.get("client_id") or session.client_id
+        if "platform" in msg.payload:
+            session.metadata["platform"] = msg.payload["platform"]
+        return make_response(
+            MessageType.HELLO_ACK,
+            in_reply_to=rid,
+            session_id=sid,
+            payload={"server_version": PROTOCOL_VERSION, "session_id": sid},
+        )
+
+    if msg.type is MessageType.AUTH:
+        provided = str(msg.payload.get("key", ""))
+        expected = config.auth_key
+        ok = bool(expected) and hmac.compare_digest(provided, expected)
+        session.authenticated = ok
+        if ok:
+            return make_response(
+                MessageType.AUTH_RESULT,
+                in_reply_to=rid,
+                status="ok",
+                session_id=sid,
+                payload={"authenticated": True},
+            )
+        return make_error(in_reply_to=rid, code=ERR_AUTH_FAILED, message="clé invalide", session_id=sid)
+
+    if msg.type is MessageType.PING:
+        payload = {"nonce": msg.payload["nonce"]} if "nonce" in msg.payload else {}
+        return make_response(MessageType.PONG, in_reply_to=rid, session_id=sid, payload=payload)
+
+    if msg.type is MessageType.COMMAND:
+        if not session.authenticated:
+            return make_error(
+                in_reply_to=rid, code=ERR_UNAUTHENTICATED, message="authentification requise", session_id=sid
+            )
+        command = str(msg.payload.get("command", "")).strip().lower()
+        if command not in ALLOWED_COMMANDS:
+            return make_error(
+                in_reply_to=rid,
+                code=ERR_UNKNOWN_COMMAND,
+                message=f"commande non autorisée: {command!r}",
+                session_id=sid,
+            )
+        return make_response(
+            MessageType.RESULT,
+            in_reply_to=rid,
+            session_id=sid,
+            payload=_run_control_command(command, session, config),
+        )
+
+    if msg.type is MessageType.BYE:
+        return make_response(MessageType.BYE, in_reply_to=rid, session_id=sid, payload={"bye": True})
+
+    return make_error(
+        in_reply_to=rid,
+        code=ERR_UNEXPECTED_TYPE,
+        message=f"type inattendu côté serveur: {msg.type.value}",
+        session_id=sid,
+    )
+
+
+def _safe_close(sock: socket.socket) -> None:
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+class TLSServer:
+    """Serveur TCP/TLS multi-sessions (un thread par connexion)."""
+
+    def __init__(
+        self,
+        config: Config,
+        *,
+        sessions: SessionManager | None = None,
+        logger=None,
+    ) -> None:
+        self.config = config
+        self.sessions = sessions if sessions is not None else SessionManager()
+        self.log = logger if logger is not None else setup_logging("server")
+        self._tls_context: ssl.SSLContext | None = build_tls_context(config) if config.tls_enabled else None
+        self._server_sock: socket.socket | None = None
+        self._accept_thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self.address: tuple[str, int] | None = None
+
+    @property
+    def port(self) -> int | None:
+        """Port effectif d'écoute (connu après ``start``)."""
+        return self.address[1] if self.address is not None else None
+
+    def start(self) -> tuple[str, int]:
+        """Lie la socket, démarre la boucle d'acceptation et retourne l'adresse."""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((self.config.host, self.config.port))
+        sock.listen(16)
+        sock.settimeout(0.5)  # réveil périodique pour tester l'arrêt
+        self._server_sock = sock
+        self.address = sock.getsockname()
+        self._stop.clear()
+        self._accept_thread = threading.Thread(target=self._accept_loop, name="accept", daemon=True)
+        self._accept_thread.start()
+        self.log.info(
+            "serveur à l'écoute sur %s:%s (TLS=%s)",
+            self.address[0],
+            self.address[1],
+            self._tls_context is not None,
+        )
+        return self.address
+
+    def _accept_loop(self) -> None:
+        assert self._server_sock is not None
+        while not self._stop.is_set():
+            try:
+                raw_sock, addr = self._server_sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            thread = threading.Thread(target=self.handle_client, args=(raw_sock, addr), daemon=True)
+            thread.start()
+
+    def handle_client(self, raw_sock: socket.socket, addr: tuple[str, int]) -> None:
+        """Gère une connexion : handshake TLS, session, boucle de messages."""
+        try:
+            if self._tls_context is not None:
+                conn: socket.socket = self._tls_context.wrap_socket(raw_sock, server_side=True)
+            else:
+                conn = raw_sock
+        except (ssl.SSLError, OSError) as exc:
+            self.log.warning("échec du handshake TLS depuis %s: %s", addr, exc)
+            _safe_close(raw_sock)
+            return
+
+        conn.settimeout(self.config.recv_timeout)
+        session = self.sessions.create(addr)
+        self.log.info("connexion %s -> %s", session.peer, session.session_id)
+        try:
+            self._serve_session(conn, session)
+        finally:
+            self.sessions.remove(session.session_id)
+            _safe_close(conn)
+            self.log.info("session %s fermée", session.session_id)
+
+    def _send(self, conn: socket.socket, message: Message) -> None:
+        try:
+            send_frame(conn, message.to_json_bytes(), max_size=self.config.max_frame_size)
+        except OSError:
+            pass
+
+    def _serve_session(self, conn: socket.socket, session: Session) -> None:
+        while not self._stop.is_set():
+            try:
+                raw_frame = recv_frame(conn, max_size=self.config.max_frame_size)
+            except IncompleteFrameError:
+                break
+            except (TimeoutError, socket.timeout):
+                self.log.info("session %s: délai de lecture dépassé", session.session_id)
+                break
+            except FrameTooLargeError as exc:
+                self._send(conn, make_error(in_reply_to="", code=exc.code, message=str(exc)))
+                break
+            except OSError:
+                break
+
+            try:
+                msg = Message.from_json_bytes(raw_frame)
+            except ProtocolError as exc:
+                self._send(conn, make_error(in_reply_to="", code=exc.code, message=str(exc)))
+                continue
+
+            session.touch()
+            self._send(conn, _route(msg, session, self.config))
+            if msg.type is MessageType.BYE:
+                break
+
+    def stop(self) -> None:
+        """Arrête la boucle d'acceptation et ferme la socket d'écoute."""
+        self._stop.set()
+        if self._server_sock is not None:
+            _safe_close(self._server_sock)
+        if self._accept_thread is not None:
+            self._accept_thread.join(timeout=2.0)
+        self.log.info("serveur arrêté")
