@@ -94,6 +94,11 @@ Garde-fous de sécurité :
 - **Taille maximale** : contrôlée à l'offre et à chaque chunk → `ERR_FILE_TOO_LARGE`.
 - **Intégrité** : SHA-256 recalculé et comparé → `ERR_CHECKSUM_MISMATCH`.
 
+Côté serveur, la réception **exige une session authentifiée** et écrit sous la
+racine `RAT_UPLOAD_DIR`. L'état de réception est porté par la session, si bien que
+`_route` reste une fonction pure : la machine à états et l'écriture disque vivent
+dans la couche serveur (`TLSServer._handle_file_message`).
+
 ## 7. Codes d'erreur
 
 | Code                     | Sens                                              |

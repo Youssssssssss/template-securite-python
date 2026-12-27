@@ -48,6 +48,7 @@ class Config:
     max_frame_size: int = MAX_FRAME_SIZE
     recv_timeout: float = 30.0
     idle_timeout: float = 300.0
+    upload_dir: str = "uploads"  # racine autorisée pour les fichiers reçus (anti-traversée)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -63,4 +64,5 @@ class Config:
             max_frame_size=_get_int("RAT_MAX_FRAME_SIZE", MAX_FRAME_SIZE),
             recv_timeout=float(_get_int("RAT_RECV_TIMEOUT", 30)),
             idle_timeout=float(_get_int("RAT_IDLE_TIMEOUT", 300)),
+            upload_dir=os.getenv("RAT_UPLOAD_DIR", "uploads"),
         )

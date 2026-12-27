@@ -21,6 +21,9 @@ certs/*.key
 certs/*.crt
 certs/*.csr
 
+# Fichiers reçus par le serveur (ne pas commiter)
+uploads/
+
 # IDE / OS
 .idea/
 .vscode/

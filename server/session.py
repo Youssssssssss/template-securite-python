@@ -33,6 +33,8 @@ class Session:
     last_activity: str = field(default_factory=_utc_now_iso)
     authenticated: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Réception de fichier en cours (shared.files.IncomingFile) ; None hors transfert.
+    incoming_file: Any = None
 
     @property
     def peer(self) -> str:

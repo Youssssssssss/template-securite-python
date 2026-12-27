@@ -20,6 +20,7 @@ import threading
 
 from shared.configuration import Config
 from shared.exceptions import FrameTooLargeError, IncompleteFrameError, ProtocolError
+from shared.files import FileReceiver, FileTransferError
 from shared.logging_setup import setup_logging
 from shared.messages import Message, MessageType, make_error, make_response
 from shared.protocol import PROTOCOL_VERSION, recv_frame, send_frame
@@ -30,9 +31,13 @@ ERR_AUTH_FAILED = "ERR_AUTH_FAILED"
 ERR_UNAUTHENTICATED = "ERR_UNAUTHENTICATED"
 ERR_UNKNOWN_COMMAND = "ERR_UNKNOWN_COMMAND"
 ERR_UNEXPECTED_TYPE = "ERR_UNEXPECTED_TYPE"
+ERR_NO_TRANSFER = "ERR_NO_TRANSFER"
 
 # Commandes du plan de contrôle autorisées (jamais de commande système).
 ALLOWED_COMMANDS = ("help", "info")
+
+# Messages de transfert de fichiers : traités hors _route (ils impliquent une I/O disque).
+_FILE_MESSAGE_TYPES = (MessageType.FILE_OFFER, MessageType.FILE_CHUNK, MessageType.FILE_DONE)
 
 
 def build_tls_context(config: Config) -> ssl.SSLContext:
@@ -163,6 +168,8 @@ class TLSServer:
         self._accept_thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.address: tuple[str, int] | None = None
+        # Racine autorisée des fichiers reçus (confinement + taille max + SHA-256).
+        self._receiver = FileReceiver(config.upload_dir)
 
     @property
     def port(self) -> int | None:
@@ -229,6 +236,58 @@ class TLSServer:
         except OSError:
             pass
 
+    def _handle_file_message(self, msg: Message, session: Session) -> Message:
+        """Traite FILE_OFFER / FILE_CHUNK / FILE_DONE (état porté par la session).
+
+        L'écriture disque (effet de bord) a lieu ici, dans la couche serveur, ce qui
+        laisse ``_route`` sans I/O. Le fichier reçu est confiné sous la racine
+        autorisée (anti-traversée, taille max et SHA-256 assurés par FileReceiver).
+        Le transfert exige une session authentifiée.
+        """
+        rid = msg.request_id
+        sid = session.session_id
+        if not session.authenticated:
+            return make_error(
+                in_reply_to=rid, code=ERR_UNAUTHENTICATED, message="authentification requise", session_id=sid
+            )
+        try:
+            if msg.type is MessageType.FILE_OFFER:
+                session.incoming_file = self._receiver.begin(msg.payload)
+                return make_response(
+                    MessageType.FILE_ACK,
+                    in_reply_to=rid,
+                    session_id=sid,
+                    payload={"ready": True, "chunk_size": session.incoming_file.chunk_size},
+                )
+            if session.incoming_file is None:
+                return make_error(
+                    in_reply_to=rid, code=ERR_NO_TRANSFER, message="aucun transfert en cours", session_id=sid
+                )
+            if msg.type is MessageType.FILE_CHUNK:
+                self._receiver.accept_chunk(session.incoming_file, msg.payload)
+                return make_response(
+                    MessageType.FILE_ACK,
+                    in_reply_to=rid,
+                    session_id=sid,
+                    payload={
+                        "index": msg.payload.get("index"),
+                        "received": session.incoming_file.received_chunks,
+                    },
+                )
+            # msg.type is MessageType.FILE_DONE
+            path = self._receiver.finish(session.incoming_file, write=True)
+            size = session.incoming_file.expected_size
+            session.incoming_file = None
+            return make_response(
+                MessageType.FILE_DONE,
+                in_reply_to=rid,
+                session_id=sid,
+                payload={"stored": True, "name": path.name, "size": size},
+            )
+        except FileTransferError as exc:
+            session.incoming_file = None
+            return make_error(in_reply_to=rid, code=exc.code, message=str(exc), session_id=sid)
+
     def _serve_session(self, conn: socket.socket, session: Session) -> None:
         while not self._stop.is_set():
             try:
@@ -251,7 +310,11 @@ class TLSServer:
                 continue
 
             session.touch()
-            self._send(conn, _route(msg, session, self.config))
+            if msg.type in _FILE_MESSAGE_TYPES:
+                response = self._handle_file_message(msg, session)
+            else:
+                response = _route(msg, session, self.config)
+            self._send(conn, response)
             if msg.type is MessageType.BYE:
                 break
 

@@ -41,7 +41,8 @@ openssl req -x509 -newkey rsa:2048 -keyout certs/server.key -out certs/server.pe
   -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
 ```
 
-- Copier `.env.example` en `.env` et renseigner `RAT_AUTH_KEY`.
+- Copier `.env.example` en `.env` et renseigner `RAT_AUTH_KEY` (et au besoin
+  `RAT_UPLOAD_DIR`, racine des fichiers reçus).
 
 ## Lancement
 
