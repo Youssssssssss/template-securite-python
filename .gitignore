@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environnement / venv
+.venv/
+.env
+
+# Logs (on garde le dossier via .gitkeep)
+logs/*.log
+app.log
+*.log
+
+# Certificats TLS de lab : JAMAIS commités
+certs/*.pem
+certs/*.key
+certs/*.crt
+certs/*.csr
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

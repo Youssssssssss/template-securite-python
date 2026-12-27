@@ -1,0 +1,41 @@
+[tool.poetry]
+name = "rat-project"
+version = "0.1.0"
+description = "Framework client-serveur securise (TLS) pour lab pedagogique ESGI - partie serveur."
+authors = ["Antoine <student@rat-lab.local>"]
+readme = "README.md"
+packages = [
+  { include = "shared" },
+  { include = "server" },
+  { include = "client" },
+]
+
+[tool.poetry.dependencies]
+python = "^3.11"
+python-dotenv = "^1.0"
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.3"
+pre-commit = "^4.0"
+ruff = "^0.9"
+autoflake = "^2.3"
+mypy = "^1.13"
+
+[tool.poetry.scripts]
+rat-server = "server.main:main"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
+
+[tool.ruff]
+line-length = 110
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_ignores = true
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
