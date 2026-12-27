@@ -242,6 +242,42 @@ def test_integration_plaintext() -> None:
     _run_end_to_end(server, connect)
 
 
+def test_integration_multiple_clients_are_independent() -> None:
+    server = TLSServer(_config(host="127.0.0.1", port=0))
+    host, port = server.start()
+    clients: list[socket.socket] = []
+    try:
+        for client_id in ("client-a", "client-b"):
+            conn = socket.create_connection((host, port), timeout=3.0)
+            conn.settimeout(3.0)
+            clients.append(conn)
+            hello = _exchange(
+                conn,
+                make_request(MessageType.HELLO, {}, client_id=client_id),
+            )
+            assert hello.type is MessageType.HELLO_ACK
+            auth = _exchange(conn, make_request(MessageType.AUTH, {"key": AUTH_KEY}))
+            assert auth.type is MessageType.AUTH_RESULT and auth.status == "ok"
+
+        assert _wait_until(lambda: len(server.sessions) == 2)
+        session_ids = {session.session_id for session in server.sessions.list()}
+        assert len(session_ids) == 2
+
+        for conn, nonce in zip(clients, ("first", "second"), strict=True):
+            pong = _exchange(conn, make_request(MessageType.PING, {"nonce": nonce}))
+            assert pong.type is MessageType.PONG
+            assert pong.payload["nonce"] == nonce
+
+        for conn in clients:
+            conn.close()
+        clients.clear()
+        assert _wait_until(lambda: len(server.sessions) == 0)
+    finally:
+        for conn in clients:
+            conn.close()
+        server.stop()
+
+
 def test_integration_tls(tls_certs) -> None:
     if tls_certs is None:
         pytest.skip("openssl indisponible")
