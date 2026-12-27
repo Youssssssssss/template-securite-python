@@ -35,7 +35,9 @@ def test_to_dict_omits_none_optionals() -> None:
 
 def test_json_roundtrip() -> None:
     original = make_response(
-        MessageType.HELLO_ACK, in_reply_to="req-1", session_id="S-7",
+        MessageType.HELLO_ACK,
+        in_reply_to="req-1",
+        session_id="S-7",
         payload={"server_version": "1.0"},
     )
     restored = Message.from_json_bytes(original.to_json_bytes())

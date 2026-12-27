@@ -27,9 +27,7 @@ def encode_frame(payload: bytes, *, max_size: int = MAX_FRAME_SIZE) -> bytes:
     return struct.pack(_LENGTH_STRUCT, len(payload)) + payload
 
 
-def decode_frame(
-    buffer: bytes, *, max_size: int = MAX_FRAME_SIZE
-) -> tuple[bytes | None, bytes]:
+def decode_frame(buffer: bytes, *, max_size: int = MAX_FRAME_SIZE) -> tuple[bytes | None, bytes]:
     """Extrait une trame complète d'un tampon de réception.
 
     Retourne ``(charge_utile, reste)``. Si aucune trame complète n'est disponible
