@@ -25,6 +25,7 @@ from server.server import (
 from server.session import Session
 from shared.configuration import Config
 from shared.messages import Message, MessageType, make_request
+from shared.files import build_offer, read_chunks, sha256_file
 from shared.protocol import recv_frame, send_frame
 
 AUTH_KEY = "cle-de-lab-tres-secrete"
@@ -357,4 +358,69 @@ def test_integration_max_sessions_rejects_beyond_cap() -> None:
                 conn.close()
             except OSError:
                 pass
+        server.stop()
+
+
+def test_integration_file_transfer_end_to_end(tmp_path: Path) -> None:
+    """Transfert complet OFFER -> CHUNK* -> DONE sur socket, puis vérification disque."""
+    upload_dir = tmp_path / "uploads"
+    server = TLSServer(_config(host="127.0.0.1", port=0, upload_dir=str(upload_dir)))
+    host, port = server.start()
+    conn = socket.create_connection((host, port), timeout=3.0)
+    try:
+        conn.settimeout(3.0)
+        hello = _exchange(conn, make_request(MessageType.HELLO, {}, client_id="sender"))
+        assert hello.type is MessageType.HELLO_ACK
+        auth = _exchange(conn, make_request(MessageType.AUTH, {"key": AUTH_KEY}))
+        assert auth.type is MessageType.AUTH_RESULT
+
+        content = b"donnees-de-test-" * 10_000  # ~160 KiB -> plusieurs chunks de 64 KiB
+        source = tmp_path / "source.bin"
+        source.write_bytes(content)
+        offer = build_offer(source, name="recu.bin", chunk_size=64 * 1024)
+
+        ack = _exchange(conn, make_request(MessageType.FILE_OFFER, offer))
+        assert ack.type is MessageType.FILE_ACK and ack.payload["ready"] is True
+
+        chunks = 0
+        for chunk_payload in read_chunks(source, chunk_size=64 * 1024):
+            cack = _exchange(conn, make_request(MessageType.FILE_CHUNK, chunk_payload))
+            assert cack.type is MessageType.FILE_ACK
+            chunks += 1
+        assert chunks > 1  # le fichier a bien été découpé en plusieurs trames
+
+        done = _exchange(conn, make_request(MessageType.FILE_DONE, {}))
+        assert done.type is MessageType.FILE_DONE
+        assert done.payload["stored"] is True
+        assert done.payload["name"] == "recu.bin"
+        assert done.payload["size"] == len(content)
+
+        # Vérification disque : fichier confiné sous upload_dir, contenu + SHA-256 identiques.
+        stored = upload_dir / "recu.bin"
+        assert stored.is_file()
+        assert stored.read_bytes() == content
+        assert sha256_file(stored) == offer["sha256"]
+    finally:
+        conn.close()
+        server.stop()
+
+
+def test_integration_file_offer_requires_auth(tmp_path: Path) -> None:
+    """Un transfert sans authentification est refusé et rien n'est écrit."""
+    upload_dir = tmp_path / "uploads"
+    server = TLSServer(_config(host="127.0.0.1", port=0, upload_dir=str(upload_dir)))
+    host, port = server.start()
+    conn = socket.create_connection((host, port), timeout=3.0)
+    try:
+        conn.settimeout(3.0)
+        hello = _exchange(conn, make_request(MessageType.HELLO, {}))
+        assert hello.type is MessageType.HELLO_ACK
+        # Pas d'AUTH : l'offre de fichier doit être rejetée.
+        offer = {"name": "x.bin", "size": 3, "sha256": "", "chunk_size": 1024}
+        resp = _exchange(conn, make_request(MessageType.FILE_OFFER, offer))
+        assert resp.type is MessageType.ERROR
+        assert resp.error["code"] == ERR_UNAUTHENTICATED
+        assert not (upload_dir / "x.bin").exists()
+    finally:
+        conn.close()
         server.stop()
