@@ -67,9 +67,19 @@ class SessionManager:
         *,
         client_id: str | None = None,
         metadata: dict[str, Any] | None = None,
-    ) -> Session:
-        """Crée et enregistre une nouvelle session avec un identifiant unique."""
+        max_sessions: int = 0,
+    ) -> Session | None:
+        """Crée et enregistre une nouvelle session avec un identifiant unique.
+
+        Si ``max_sessions`` est strictement positif et que le plafond est déjà
+        atteint, aucune session n'est créée et ``None`` est renvoyé. Le contrôle
+        du plafond et la création ont lieu sous le même verrou : la limite est
+        donc exacte même quand plusieurs connexions arrivent simultanément
+        (aucun dépassement par course critique).
+        """
         with self._lock:
+            if max_sessions > 0 and len(self._sessions) >= max_sessions:
+                return None
             self._counter += 1
             session_id = f"{self._id_prefix}{self._counter}"
             session = Session(

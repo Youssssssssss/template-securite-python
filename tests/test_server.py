@@ -14,6 +14,7 @@ import pytest
 from server.server import (
     ALLOWED_COMMANDS,
     ERR_AUTH_FAILED,
+    ERR_SERVER_BUSY,
     ERR_UNAUTHENTICATED,
     ERR_UNEXPECTED_TYPE,
     ERR_UNKNOWN_COMMAND,
@@ -314,4 +315,46 @@ def test_integration_idle_session_is_dropped() -> None:
         assert conn.recv(1) == b""
     finally:
         conn.close()
+        server.stop()
+
+
+def test_integration_max_sessions_rejects_beyond_cap() -> None:
+    server = TLSServer(_config(host="127.0.0.1", port=0, max_sessions=2))
+    host, port = server.start()
+    conns: list[socket.socket] = []
+    try:
+        # Deux sessions dans la limite : acceptées.
+        for i in range(2):
+            conn = socket.create_connection((host, port), timeout=3.0)
+            conn.settimeout(3.0)
+            conns.append(conn)
+            ack = _exchange(conn, make_request(MessageType.HELLO, {}, client_id=f"c{i}"))
+            assert ack.type is MessageType.HELLO_ACK
+        assert _wait_until(lambda: len(server.sessions) == 2)
+
+        # La connexion de trop est refusée proprement, sans créer de session.
+        extra = socket.create_connection((host, port), timeout=3.0)
+        extra.settimeout(3.0)
+        conns.append(extra)
+        refus = _exchange(extra, make_request(MessageType.HELLO, {}, client_id="de-trop"))
+        assert refus.type is MessageType.ERROR
+        assert refus.error["code"] == ERR_SERVER_BUSY
+        assert extra.recv(1) == b""  # le serveur ferme la connexion refusée
+        assert len(server.sessions) == 2
+
+        # Une place se libère : une nouvelle connexion est de nouveau acceptée.
+        conns[0].close()
+        assert _wait_until(lambda: len(server.sessions) == 1)
+        late = socket.create_connection((host, port), timeout=3.0)
+        late.settimeout(3.0)
+        conns.append(late)
+        ack = _exchange(late, make_request(MessageType.HELLO, {}, client_id="tardif"))
+        assert ack.type is MessageType.HELLO_ACK
+        assert _wait_until(lambda: len(server.sessions) == 2)
+    finally:
+        for conn in conns:
+            try:
+                conn.close()
+            except OSError:
+                pass
         server.stop()

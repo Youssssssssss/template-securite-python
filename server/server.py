@@ -32,6 +32,7 @@ ERR_UNAUTHENTICATED = "ERR_UNAUTHENTICATED"
 ERR_UNKNOWN_COMMAND = "ERR_UNKNOWN_COMMAND"
 ERR_UNEXPECTED_TYPE = "ERR_UNEXPECTED_TYPE"
 ERR_NO_TRANSFER = "ERR_NO_TRANSFER"
+ERR_SERVER_BUSY = "ERR_SERVER_BUSY"
 
 # Commandes du plan de contrôle autorisées (jamais de commande système).
 ALLOWED_COMMANDS = ("help", "info")
@@ -227,7 +228,23 @@ class TLSServer:
         # En régime établi, la socket expire après `idle_timeout` d'inactivité :
         # une session silencieuse est fermée au lieu de retenir son thread.
         conn.settimeout(self.config.idle_timeout)
-        session = self.sessions.create(addr)
+        session = self.sessions.create(addr, max_sessions=self.config.max_sessions)
+        if session is None:
+            self.log.warning(
+                "connexion %s refusée : plafond de sessions atteint (%s)",
+                addr,
+                self.config.max_sessions,
+            )
+            self._send(
+                conn,
+                make_error(
+                    in_reply_to="",
+                    code=ERR_SERVER_BUSY,
+                    message="serveur saturé : nombre maximal de sessions atteint",
+                ),
+            )
+            self._drain_and_close(conn)
+            return
         self.log.info("connexion %s -> %s", session.peer, session.session_id)
         try:
             self._serve_session(conn, session)
@@ -241,6 +258,18 @@ class TLSServer:
             send_frame(conn, message.to_json_bytes(), max_size=self.config.max_frame_size)
         except OSError:
             pass
+
+    def _drain_and_close(self, conn: socket.socket) -> None:
+        """Ferme une connexion refusée après avoir vidé ce que le client a pu
+        envoyer (par ex. un HELLO parti avant le refus) : on évite ainsi un RST
+        qui priverait le client du message d'erreur déjà émis."""
+        try:
+            conn.settimeout(0.5)
+            while conn.recv(4096):
+                pass
+        except OSError:
+            pass
+        _safe_close(conn)
 
     def _handle_file_message(self, msg: Message, session: Session) -> Message:
         """Traite FILE_OFFER / FILE_CHUNK / FILE_DONE (état porté par la session).

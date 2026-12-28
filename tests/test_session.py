@@ -80,3 +80,31 @@ def test_concurrent_create_is_thread_safe() -> None:
     assert len(sessions) == 50
     ids = {s.session_id for s in sessions}
     assert len(ids) == 50  # aucun identifiant dupliqué malgré la concurrence
+
+
+def test_create_enforces_max_sessions_atomically() -> None:
+    mgr = SessionManager()
+    cap = 5
+    attempts = 50
+    results: list[Session | None] = []
+    lock = threading.Lock()
+    barrier = threading.Barrier(attempts)
+
+    def worker() -> None:
+        barrier.wait(timeout=5.0)  # toutes les créations tentent en même temps
+        session = mgr.create(("127.0.0.1", 10000), max_sessions=cap)
+        with lock:
+            results.append(session)
+
+    threads = [threading.Thread(target=worker) for _ in range(attempts)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5.0)
+
+    created = [s for s in results if s is not None]
+    # Le plafond est respecté exactement : ni dépassement, ni identifiant dupliqué.
+    assert len(created) == cap
+    assert len(mgr) == cap
+    assert len({s.session_id for s in created}) == cap
+    assert sum(1 for s in results if s is None) == attempts - cap
