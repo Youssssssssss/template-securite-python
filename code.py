@@ -20,10 +20,6 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def preflight_bda627():
-    """Fonction utilitaire obligatoire demandée par le sujet."""
-
-
 class PersistentLogger:
     """Gestionnaire de logs persistants avec rotation."""
 
@@ -705,9 +701,6 @@ if __name__ == "__main__":
 
     if len(sys.argv) > 1:
         PORT = int(sys.argv[1])
-
-    # Fonction utilitaire obligatoire
-    preflight_bda627()
 
     # Démarrer le serveur
     server = RATServer(HOST, PORT)

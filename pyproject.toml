@@ -13,6 +13,10 @@ packages = [
 [tool.poetry.dependencies]
 python = "^3.11"
 python-dotenv = "^1.0"
+# Dépendances client (importées à la volée par les commandes de capture/audio)
+Pillow = "^10.0"
+opencv-python = "^4.8"
+sounddevice = "^0.10"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^8.3"
@@ -23,6 +27,7 @@ mypy = "^1.13"
 
 [tool.poetry.scripts]
 rat-server = "server.main:main"
+rat-client = "client.main:main"
 
 [build-system]
 requires = ["poetry-core"]

@@ -1,8 +1,8 @@
-# Protocole RAT (lab ESGI) — partie serveur
+# Protocole RAT (lab ESGI)
 
 Framework client-serveur **TCP + TLS** pour un lab pédagogique local. Ce document
-décrit le protocole tel qu'implémenté côté serveur. Aucune commande système n'est
-exposée : le périmètre actuel est le **plan de contrôle** uniquement.
+décrit le protocole complet : transport, messages, commandes du plan de contrôle
+côté agent, et transferts de fichiers.
 
 > Toute la cryptographie repose sur le module standard `ssl` (TLS 1.2+). Aucune
 > crypto maison.
@@ -62,24 +62,80 @@ Client                           Serveur
   | <--- AUTH_RESULT / ERROR ---- |   hmac.compare_digest (temps constant)
   | ---- PING { nonce } ---------> |
   | <--- PONG { nonce } --------- |
-  | ---- COMMAND { command } ----> |   help | info uniquement
+  | ---- COMMAND { command } ----> |   relayé à l'agent (voir §5)
   | <--- RESULT / ERROR --------- |
   | ---- BYE --------------------> |
   | <--- BYE -------------------- |   fermeture
 ```
 
 - Une `COMMAND` avant authentification est refusée (`ERR_UNAUTHENTICATED`).
-- `COMMAND` n'autorise que `help` et `info` ; toute autre valeur →
-  `ERR_UNKNOWN_COMMAND`. **Aucune commande système n'est exécutée.**
+- Le serveur ne gère que `help` et `info` en local ; les autres commandes
+  autorisées sont **relayées vers l'agent** qui les exécute et renvoie le
+  résultat en `RESULT` (voir §5).
 
-## 5. Authentification
+## 5. Commandes du plan de contrôle (agent)
+
+| Commande          | Description                                                        |
+|-------------------|-------------------------------------------------------------------|
+| `help`            | Liste les commandes disponibles côté agent.                        |
+| `download <fichier>` | Le client lit un fichier local et le transmet au serveur.       |
+| `upload`          | Le serveur envoie un fichier au client (via FILE_*).              |
+| `shell <cmd>`     | Exécute une commande shell (cwd persistant, `cd` supporté).         |
+| `ipconfig`        | Renvoie la configuration réseau (IP, masque, passerelle).          |
+| `screenshot`      | Capture de l'écran → PNG dans `downloads/`.                        |
+| `search <patron> <chemin>` | Recherche d'occurrence d'un texte dans un fichier.         |
+| `hashdump`        | Dump de hashes d'usagers (Windows : SAM/LDR ; Linux : /etc/shadow). |
+| `keylogger <duree>`| Enregistre les frappes clavier pour une durée donnée (s).         |
+| `webcam_snapshot` | Capture une frame de caméra → PNG dans `downloads/`.              |
+| `webcam_stream [n]` | Capture n frames de caméra → PNG dans `downloads/`.            |
+| `record_audio <duree>` | Enregistre l'audio du micro pour une durée donnée (s).       |
+
+### Flux serveur → agent → serveur (commande)
+
+```
+Serveur (CLI)                    Agent
+  | ---- COMMAND {command, args} ==> |
+  |                                      |  exécute localement
+  | <--- RESULT {ok, output, error} <--|
+```
+
+### Flux download (agent → serveur)
+
+```
+Agent                            Serveur
+  | ---- FILE_OFFER {name, size, sha256, chunk_size} ==> |
+  | <--- FILE_ACK {ready, chunk_size} ------------------ |
+  | ---- FILE_CHUNK {index, data} =====================> |
+  | <--- FILE_ACK {index, received} -------------------- |
+  |   (répété pour chaque chunk)                        |
+  | ---- FILE_DONE {} =================================> |
+  | <--- FILE_DONE {stored, name, size} ---------------- |
+```
+
+### Flux upload (serveur → agent)
+
+```
+Serveur (CLI)                    Agent
+  | ---- FILE_OFFER {name, size, sha256, chunk_size} ==> |
+  | <--- FILE_ACK {ready, chunk_size} ------------------ |
+  | ---- FILE_CHUNK {index, data} =====================> |
+  | <--- FILE_ACK {index, received} -------------------- |
+  |   (répété pour chaque chunk)                        |
+  | ---- FILE_DONE {} =================================> |
+  | <--- FILE_DONE {stored, name, size} ---------------- |
+```
+
+Le fichier reçu par l'agent est écrit dans `downloads/` (dossier relatif au cwd).
+Le fichier envoyé par l'agent est stocké sous la racine `RAT_UPLOAD_DIR` du serveur.
+
+## 6. Authentification
 
 Clé pré-partagée de lab, fournie par l'environnement (`RAT_AUTH_KEY`, jamais
 codée en dur). La comparaison utilise `hmac.compare_digest` (temps constant,
 contre les attaques temporelles). Une clé serveur vide refuse toute
 authentification.
 
-## 6. Transfert de fichiers (`shared/files.py`)
+## 7. Transfert de fichiers (`shared/files.py`)
 
 1. `FILE_OFFER` — `{ name, size, sha256, chunk_size }`.
 2. `FILE_CHUNK` — `{ index, data (base64) }`, répété.
@@ -99,7 +155,7 @@ racine `RAT_UPLOAD_DIR`. L'état de réception est porté par la session, si bie
 `_route` reste une fonction pure : la machine à états et l'écriture disque vivent
 dans la couche serveur (`TLSServer._handle_file_message`).
 
-## 7. Codes d'erreur
+## 8. Codes d'erreur
 
 | Code                     | Sens                                              |
 |--------------------------|---------------------------------------------------|

@@ -11,11 +11,16 @@ corrélation des journaux et l'audit du plan de contrôle.
 
 from __future__ import annotations
 
+import queue
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+
+from shared.messages import Message
+from shared.protocol import MAX_FRAME_SIZE, send_frame
 
 
 def _utc_now_iso() -> str:
@@ -49,6 +54,21 @@ class Session:
     # Verrou des compteurs ci-dessus : la console opérateur les lit pendant que
     # le thread de la connexion les met à jour.
     _lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
+    # Verrou d'écriture sur la socket : le thread de la connexion (acquittements,
+    # réponses) et la console opérateur (commandes, envois de fichiers) partagent la
+    # même socket ; le verrou serialise les ``sendall`` pour éviter que les trames
+    # ne s'entremêlent sur le flux.
+    _write_lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
+    # Socket de la connexion vers l'agent : le serveur l'utilise pour lui
+    # envoyer des commandes (``write``). None tant qu'elle n'a pas été établie.
+    socket: socket.socket | None = None
+    # File des résultats : le thread de la connexion y dépose les RESULT reçus
+    # de l'agent ; la console opérateur les consomme via ``get_result``.
+    result_queue: queue.Queue[Message] = field(default_factory=queue.Queue, repr=False, compare=False)
+    # Mode upload : True pendant un transfert fichier serveur -> agent. Pendant
+    # ce mode, les messages FILE_* reçus de l'agent sont traités comme des
+    # acquittements (voir TLSServer._handle_upload_ack) au lieu d'être reçus.
+    uploading: bool = False
 
     @property
     def peer(self) -> str:
@@ -59,6 +79,32 @@ class Session:
     def touch(self) -> None:
         """Met à jour l'horodatage de dernière activité."""
         self.last_activity = _utc_now_iso()
+
+    def write(self, message: Message, *, max_size: int = MAX_FRAME_SIZE) -> bool:
+        """Envoie une trame sur la socket de la session.
+
+        Retourne ``True`` si l'envoi a réussi, ``False`` si la socket est
+        indisponible ou si une erreur réseau a survenu (jamais d'exception).
+        """
+        if self.socket is None:
+            return False
+        with self._write_lock:
+            try:
+                send_frame(self.socket, message.to_json_bytes(), max_size=max_size)
+            except OSError:
+                return False
+        return True
+
+    def get_result(self, *, timeout: float = 60.0) -> Message | None:
+        """Attend un RESULT reçu de l'agent dans la file (timeout en secondes).
+
+        Retourne le message ``RESULT`` ou ``None`` si le timeout est atteint
+        avant que l'agent ne réponde.
+        """
+        try:
+            return self.result_queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
 
     def record_activity(
         self,
@@ -148,6 +194,7 @@ class SessionManager:
         client_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         max_sessions: int = 0,
+        socket: socket.socket | None = None,
     ) -> Session | None:
         """Crée et enregistre une nouvelle session avec un identifiant unique.
 
@@ -156,6 +203,9 @@ class SessionManager:
         du plafond et la création ont lieu sous le même verrou : la limite est
         donc exacte même quand plusieurs connexions arrivent simultanément
         (aucun dépassement par course critique).
+
+        ``socket`` est la socket de la connexion cliente : elle permet au serveur
+        d'envoyer des commandes à l'agent pendant la session.
         """
         with self._lock:
             if max_sessions > 0 and len(self._sessions) >= max_sessions:
@@ -167,6 +217,7 @@ class SessionManager:
                 address=address,
                 client_id=client_id,
                 metadata=dict(metadata or {}),
+                socket=socket,
             )
             self._sessions[session_id] = session
             return session
