@@ -108,3 +108,48 @@ def test_create_enforces_max_sessions_atomically() -> None:
     assert len(mgr) == cap
     assert len({s.session_id for s in created}) == cap
     assert sum(1 for s in results if s is None) == attempts - cap
+
+
+# ----- supervision : métriques, santé, anti-DoS (horloge injectée) ----- #
+
+
+def test_record_activity_counts_bytes_and_commands() -> None:
+    session = Session(session_id="S-1", address=("127.0.0.1", 9100))
+    session.record_activity(now=1.0, received=100)
+    session.record_activity(now=2.0, sent=40, is_command=True)
+    assert session.bytes_received == 100
+    assert session.bytes_sent == 40
+    assert session.commands_executed == 1
+    assert session.last_seen == 2.0
+
+
+def test_health_transitions_with_idle_time() -> None:
+    session = Session(session_id="S-1", address=("127.0.0.1", 9200))
+    session.record_activity(now=0.0)
+    assert session.health(now=10.0, inactive_after=300, dead_after=600) == "healthy"
+    assert session.health(now=350.0, inactive_after=300, dead_after=600) == "inactive"
+    assert session.health(now=700.0, inactive_after=300, dead_after=600) == "dead"
+
+
+def test_health_dead_threshold_takes_precedence() -> None:
+    # Même si dead_after < inactive_after, le classement reste cohérent (dead gagne).
+    session = Session(session_id="S-1", address=("127.0.0.1", 9250))
+    session.record_activity(now=0.0)
+    assert session.health(now=500.0, inactive_after=300, dead_after=100) == "dead"
+
+
+def test_request_rate_slides_over_window() -> None:
+    session = Session(session_id="S-1", address=("127.0.0.1", 9300))
+    for t in (0.0, 10.0, 20.0, 30.0):
+        session.record_activity(now=t)
+    assert session.request_rate(now=30.0) == 4  # les 4 sont dans la fenêtre de 60 s
+    assert session.request_rate(now=75.0) == 2  # ne restent que celles >= 15 s (20, 30)
+
+
+def test_is_flooding_respects_threshold_and_disable() -> None:
+    session = Session(session_id="S-1", address=("127.0.0.1", 9400))
+    for t in range(5):
+        session.record_activity(now=float(t))
+    assert session.is_flooding(now=4.0, max_requests=3) is True
+    assert session.is_flooding(now=4.0, max_requests=10) is False
+    assert session.is_flooding(now=4.0, max_requests=0) is False  # limite désactivée

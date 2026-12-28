@@ -12,6 +12,7 @@ corrélation des journaux et l'audit du plan de contrôle.
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -36,6 +37,19 @@ class Session:
     # Réception de fichier en cours (shared.files.IncomingFile) ; None hors transfert.
     incoming_file: Any = None
 
+    # --- supervision (administration à distance) --- #
+    commands_executed: int = 0
+    bytes_received: int = 0
+    bytes_sent: int = 0
+    # Dernière activité en horloge monotone (distincte de last_activity ISO, qui
+    # reste lisible pour l'audit) : base du calcul de santé et de l'anti-DoS.
+    last_seen: float = field(default_factory=time.monotonic, compare=False)
+    # Fenêtre glissante des instants des requêtes récentes (anti-DoS par débit).
+    _request_times: list[float] = field(default_factory=list, repr=False, compare=False)
+    # Verrou des compteurs ci-dessus : la console opérateur les lit pendant que
+    # le thread de la connexion les met à jour.
+    _lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
+
     @property
     def peer(self) -> str:
         """Adresse du pair sous la forme ``"ip:port"``."""
@@ -45,6 +59,72 @@ class Session:
     def touch(self) -> None:
         """Met à jour l'horodatage de dernière activité."""
         self.last_activity = _utc_now_iso()
+
+    def record_activity(
+        self,
+        *,
+        now: float,
+        received: int = 0,
+        sent: int = 0,
+        is_command: bool = False,
+    ) -> None:
+        """Comptabilise une activité réseau pour la supervision.
+
+        ``now`` est une horloge monotone (``time.monotonic()``), injectable pour
+        les tests. Met à jour les compteurs d'octets, l'instant de dernière
+        activité et la fenêtre glissante servant à l'anti-DoS ; incrémente le
+        compteur de commandes si ``is_command`` est vrai.
+        """
+        with self._lock:
+            self.last_seen = now
+            self.bytes_received += received
+            self.bytes_sent += sent
+            if is_command:
+                self.commands_executed += 1
+            self._request_times.append(now)
+            cutoff = now - 60.0
+            # Purge paresseuse : on ne garde que la dernière minute.
+            self._request_times = [t for t in self._request_times if t >= cutoff]
+
+    def request_rate(self, *, now: float, window: float = 60.0) -> int:
+        """Nombre de requêtes reçues dans les ``window`` dernières secondes."""
+        with self._lock:
+            cutoff = now - window
+            return sum(1 for t in self._request_times if t >= cutoff)
+
+    def idle_seconds(self, *, now: float) -> float:
+        """Durée écoulée (secondes) depuis la dernière activité."""
+        return max(0.0, now - self.last_seen)
+
+    def health(
+        self,
+        *,
+        now: float,
+        inactive_after: float = 300.0,
+        dead_after: float = 600.0,
+    ) -> str:
+        """État de santé déduit de l'inactivité : ``healthy``/``inactive``/``dead``.
+
+        Le seuil ``dead`` est testé avant ``inactive`` (sans quoi ``dead`` serait
+        inatteignable), et ``dead_after`` est ramené à ``inactive_after`` s'il lui
+        est inférieur, pour garantir un classement cohérent.
+        """
+        dead_after = max(dead_after, inactive_after)
+        idle = self.idle_seconds(now=now)
+        if idle >= dead_after:
+            return "dead"
+        if idle >= inactive_after:
+            return "inactive"
+        return "healthy"
+
+    def is_flooding(self, *, now: float, max_requests: int, window: float = 60.0) -> bool:
+        """Indique si le débit dépasse ``max_requests`` sur ``window`` secondes.
+
+        ``max_requests <= 0`` désactive la limite (retourne toujours ``False``).
+        """
+        if max_requests <= 0:
+            return False
+        return self.request_rate(now=now, window=window) > max_requests
 
 
 class SessionManager:
