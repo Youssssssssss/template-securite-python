@@ -18,6 +18,7 @@ import socket
 import ssl
 import threading
 
+from shared.audit import AuditLogger
 from shared.configuration import Config
 from shared.exceptions import FrameTooLargeError, IncompleteFrameError, ProtocolError
 from shared.files import FileReceiver, FileTransferError
@@ -25,6 +26,7 @@ from shared.logging_setup import setup_logging
 from shared.messages import Message, MessageType, make_error, make_response
 from shared.protocol import PROTOCOL_VERSION, recv_frame, send_frame
 from server.session import Session, SessionManager
+from server.throttle import LoginThrottle
 
 # Codes d'erreur spécifiques au routage serveur (en complément de shared.exceptions).
 ERR_AUTH_FAILED = "ERR_AUTH_FAILED"
@@ -33,6 +35,7 @@ ERR_UNKNOWN_COMMAND = "ERR_UNKNOWN_COMMAND"
 ERR_UNEXPECTED_TYPE = "ERR_UNEXPECTED_TYPE"
 ERR_NO_TRANSFER = "ERR_NO_TRANSFER"
 ERR_SERVER_BUSY = "ERR_SERVER_BUSY"
+ERR_AUTH_LOCKED = "ERR_AUTH_LOCKED"
 
 # Commandes du plan de contrôle autorisées (jamais de commande système).
 ALLOWED_COMMANDS = ("help", "info")
@@ -160,10 +163,21 @@ class TLSServer:
         *,
         sessions: SessionManager | None = None,
         logger=None,
+        audit: AuditLogger | None = None,
+        throttle: LoginThrottle | None = None,
     ) -> None:
         self.config = config
         self.sessions = sessions if sessions is not None else SessionManager()
         self.log = logger if logger is not None else setup_logging("server")
+        self.audit = audit if audit is not None else AuditLogger.from_config(config)
+        self.throttle = (
+            throttle
+            if throttle is not None
+            else LoginThrottle(
+                max_attempts=config.auth_max_attempts,
+                lockout_seconds=config.auth_lockout_seconds,
+            )
+        )
         self._tls_context: ssl.SSLContext | None = build_tls_context(config) if config.tls_enabled else None
         self._server_sock: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
@@ -222,6 +236,7 @@ class TLSServer:
                 conn = raw_sock
         except (ssl.SSLError, OSError) as exc:
             self.log.warning("échec du handshake TLS depuis %s: %s", addr, exc)
+            self.audit.tls_failure(f"{addr[0]}:{addr[1]}")
             _safe_close(raw_sock)
             return
 
@@ -235,6 +250,7 @@ class TLSServer:
                 addr,
                 self.config.max_sessions,
             )
+            self.audit.connection_refused(f"{addr[0]}:{addr[1]}", reason="server_busy")
             self._send(
                 conn,
                 make_error(
@@ -246,12 +262,14 @@ class TLSServer:
             self._drain_and_close(conn)
             return
         self.log.info("connexion %s -> %s", session.peer, session.session_id)
+        self.audit.connection(session.peer, session.session_id)
         try:
             self._serve_session(conn, session)
         finally:
             self.sessions.remove(session.session_id)
             _safe_close(conn)
             self.log.info("session %s fermée", session.session_id)
+            self.audit.session_closed(session, reason=session.metadata.get("close_reason", "normal"))
 
     def _send(self, conn: socket.socket, message: Message) -> None:
         try:
@@ -335,6 +353,7 @@ class TLSServer:
                     session.session_id,
                     self.config.idle_timeout,
                 )
+                session.metadata["close_reason"] = "idle_timeout"
                 break
             except FrameTooLargeError as exc:
                 self._send(conn, make_error(in_reply_to="", code=exc.code, message=str(exc)))
@@ -351,11 +370,58 @@ class TLSServer:
             session.touch()
             if msg.type in _FILE_MESSAGE_TYPES:
                 response = self._handle_file_message(msg, session)
+            elif msg.type is MessageType.AUTH:
+                response = self._route_auth(msg, session)
             else:
                 response = _route(msg, session, self.config)
+            self._audit_message(msg, response, session)
             self._send(conn, response)
             if msg.type is MessageType.BYE:
                 break
+
+    def _route_auth(self, msg: Message, session: Session) -> Message:
+        """Route un message AUTH avec protection anti-brute-force (par IP source).
+
+        Si l'IP source est verrouillée (trop d'échecs récents), la requête est
+        rejetée **sans** vérifier la clé. Sinon le routage pur traite l'AUTH : un
+        succès réinitialise le compteur, un échec l'incrémente (et peut verrouiller).
+        """
+        key = session.address[0]
+        rid, sid = msg.request_id, session.session_id
+        if self.throttle.is_locked(key):
+            retry = int(self.throttle.retry_after(key)) + 1
+            self.audit.auth_locked(session, retry_after=retry)
+            return make_error(
+                in_reply_to=rid,
+                code=ERR_AUTH_LOCKED,
+                message=f"trop de tentatives échouées ; réessayez dans {retry}s",
+                session_id=sid,
+            )
+        response = _route(msg, session, self.config)
+        success = response.type is MessageType.AUTH_RESULT
+        self.audit.auth(session, success=success)
+        if success:
+            self.throttle.reset(key)
+        elif self.throttle.record_failure(key):
+            retry = int(self.throttle.retry_after(key)) + 1
+            self.audit.auth_lockout(session, retry_after=retry)
+        return response
+
+    def _audit_message(self, msg: Message, response: Message, session: Session) -> None:
+        """Journalise les événements de sécurité d'un échange (commande, fichier).
+
+        L'authentification est auditée dans :meth:`_route_auth`. Appelé dans la
+        couche I/O après le routage : ``_route`` reste une fonction pure.
+        """
+        if msg.type is MessageType.COMMAND:
+            command = str(msg.payload.get("command", "")).strip().lower()
+            self.audit.command(session, command, allowed=response.type is MessageType.RESULT)
+        elif msg.type is MessageType.FILE_DONE and response.type is MessageType.FILE_DONE:
+            self.audit.file_received(
+                session,
+                str(response.payload.get("name", "")),
+                int(response.payload.get("size", 0) or 0),
+            )
 
     def stop(self) -> None:
         """Arrête la boucle d'acceptation et ferme la socket d'écoute."""

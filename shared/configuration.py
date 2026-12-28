@@ -50,6 +50,9 @@ class Config:
     idle_timeout: float = 300.0
     max_sessions: int = 0  # plafond de sessions concurrentes ; 0 = illimité
     upload_dir: str = "uploads"  # racine autorisée pour les fichiers reçus (anti-traversée)
+    audit_enabled: bool = True  # journal d'audit de sécurité (logs/audit.log)
+    auth_max_attempts: int = 5  # échecs d'auth avant verrouillage de l'IP (0 = désactivé)
+    auth_lockout_seconds: int = 60  # durée du verrouillage anti-brute-force (s)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -67,4 +70,7 @@ class Config:
             idle_timeout=float(_get_int("RAT_IDLE_TIMEOUT", 300)),
             max_sessions=_get_int("RAT_MAX_SESSIONS", 0),
             upload_dir=os.getenv("RAT_UPLOAD_DIR", "uploads"),
+            audit_enabled=_get_bool("RAT_AUDIT_ENABLED", True),
+            auth_max_attempts=_get_int("RAT_AUTH_MAX_ATTEMPTS", 5),
+            auth_lockout_seconds=_get_int("RAT_AUTH_LOCKOUT_SECONDS", 60),
         )
