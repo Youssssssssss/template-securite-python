@@ -130,7 +130,7 @@ class InteractiveCLI:
             try:
                 line = input_fn(self.prompt)
             except (EOFError, KeyboardInterrupt):
-                output_fn("")
+                output_fn("\narrêt de la console.")
                 break
             result = self.dispatch(line)
             if result.output:

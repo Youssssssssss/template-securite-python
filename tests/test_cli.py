@@ -102,3 +102,25 @@ def test_run_loop_with_injected_io() -> None:
     joined = "\n".join(captured)
     assert "Console serveur RAT" in joined
     assert "au revoir" in joined
+
+
+def test_run_exits_cleanly_on_keyboard_interrupt() -> None:
+    cli, _ = _cli()
+    captured: list[str] = []
+
+    def _interrupt(_prompt: str) -> str:
+        raise KeyboardInterrupt
+
+    cli.run(input_fn=_interrupt, output_fn=captured.append)  # ne doit pas lever
+    assert any("arrêt" in line.lower() for line in captured)
+
+
+def test_run_exits_cleanly_on_eof() -> None:
+    cli, _ = _cli()
+    captured: list[str] = []
+
+    def _eof(_prompt: str) -> str:
+        raise EOFError
+
+    cli.run(input_fn=_eof, output_fn=captured.append)
+    assert any("arrêt" in line.lower() for line in captured)
