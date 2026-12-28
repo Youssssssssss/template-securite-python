@@ -20,8 +20,8 @@ from pathlib import Path
 from client.context import ClientContext, ShellState
 from client.dispatcher import dispatch
 from shared.configuration import Config
-from shared.exceptions import FileTransferError, IncompleteFrameError, ProtocolError
-from shared.files import FileReceiver, IncomingFile, MAX_FILE_SIZE
+from shared.exceptions import IncompleteFrameError, ProtocolError
+from shared.files import FileReceiver, FileTransferError, IncomingFile, MAX_FILE_SIZE
 from shared.messages import Message, MessageType, make_error, make_request, make_response
 from shared.protocol import recv_frame, send_frame
 

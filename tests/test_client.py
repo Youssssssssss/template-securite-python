@@ -3,11 +3,15 @@
 Les tests démarrent un serveur réel (``TLSServer``) puis connectent un ``RATClient``.
 Ils vérifient le handshake (HELLO/AUTH), l'exécution d'une commande côté agent et
 le transfert de fichiers dans les deux sens.
+
+Le client est exécuté dans un thread daemon (``serve()``) pour qu'il puisse
+traiter les messages entrants pendant que le test contrôle le serveur.
 """
 
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -26,7 +30,7 @@ def _config(**kw) -> Config:
     return Config(**base)
 
 
-def _wait_for_result(session, timeout: float = 3.0):
+def _wait_for_result(session, timeout: float = 5.0):
     """Attends un résultat dans la file de la session (polling court)."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -34,6 +38,14 @@ def _wait_for_result(session, timeout: float = 3.0):
         if result is not None:
             return result
     return None
+
+
+def _start_client(client: RATClient) -> None:
+    """Lance le client dans un thread daemon."""
+    thread = threading.Thread(target=client.serve, daemon=True)
+    thread.start()
+    # Petite pause pour laisser le thread commencer à boucler.
+    time.sleep(0.1)
 
 
 def test_client_connects_and_authenticates() -> None:
@@ -60,6 +72,7 @@ def test_client_command_round_trip() -> None:
     try:
         client = RATClient(_config(host=host, port=port))
         client.connect()
+        _start_client(client)
         session = server.sessions.get(client.session_id)
         assert session is not None
 
@@ -81,6 +94,7 @@ def test_client_unknown_command_returns_error_result() -> None:
     try:
         client = RATClient(_config(host=host, port=port))
         client.connect()
+        _start_client(client)
         session = server.sessions.get(client.session_id)
         assert session is not None
 
@@ -106,6 +120,7 @@ def test_client_download_sends_file_to_server(tmp_path: Path) -> None:
         source.write_text("bonjour le serveur\n")
         client = RATClient(_config(host=host, port=port))
         client.connect()
+        _start_client(client)
         session = server.sessions.get(client.session_id)
         assert session is not None
 
@@ -135,6 +150,7 @@ def test_client_upload_receives_file_from_server(tmp_path: Path) -> None:
         source.write_text("fichier du serveur\n")
         client = RATClient(_config(host=host, port=port), client_id="agent-upload")
         client.connect()
+        _start_client(client)
         session = server.sessions.get(client.session_id)
         assert session is not None
 

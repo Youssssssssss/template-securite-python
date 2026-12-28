@@ -15,9 +15,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from shared.exceptions import FileTransferError, ProtocolError
+from shared.exceptions import ProtocolError
 from shared.files import (
     DEFAULT_CHUNK_SIZE,
+    FileTransferError,
     MAX_FILE_SIZE,
     build_offer,
     read_chunks,

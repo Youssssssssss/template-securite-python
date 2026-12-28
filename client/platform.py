@@ -80,7 +80,7 @@ def get_os_info() -> dict:
 
 
 def get_password_db_path() -> Optional[str]:
-    """
+    r"""
     Chemin de la base de mots de passe.
     Windows : C:\Windows\System32\config\SAM
     Linux   : /etc/shadow

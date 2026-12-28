@@ -24,7 +24,11 @@ def handle_screenshot(args: list[str], ctx) -> dict[str, Any]:
     except Exception as exc:
         return {"ok": False, "output": "", "error": f"capture d'écran impossible: {exc}"}
     path = ctx.output_dir / f"screenshot_{int(time.time())}.png"
-    image.save(path)
+    try:
+        ctx.output_dir.mkdir(parents=True, exist_ok=True)
+        image.save(path)
+    except OSError as exc:
+        return {"ok": False, "output": "", "error": f"écriture impossible: {exc}"}
     return {
         "ok": True,
         "output": f"capture d'écran enregistrée: {path} ({path.stat().st_size} octets)",

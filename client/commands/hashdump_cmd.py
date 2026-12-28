@@ -19,10 +19,12 @@ def handle_hashdump(args: list[str], ctx) -> dict[str, Any]:
     if path_str is None:
         return {"ok": False, "output": "", "error": "base de mots de passe inconnue sur cet OS"}
     path = Path(path_str)
-    if not path.exists():
-        return {"ok": False, "output": "", "error": f"fichier introuvable: {path}"}
     try:
+        if not path.exists():
+            return {"ok": False, "output": "", "error": f"fichier introuvable: {path}"}
         content = path.read_text(errors="replace")
+    except PermissionError:
+        return {"ok": False, "output": "", "error": f"accès refusé (permissions) : {path}"}
     except OSError as exc:
         return {"ok": False, "output": "", "error": f"lecture impossible (permissions ?): {exc}"}
     if not content.strip():

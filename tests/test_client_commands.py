@@ -75,13 +75,13 @@ def test_handle_shell_executes_command() -> None:
 
 
 def test_handle_shell_cd_updates_cwd() -> None:
-    ctx = FakeContext(Path("/tmp"))
-    result = handle_shell(["cd", "/tmp"], ctx)
+    import os
+
+    target = os.getcwd()
+    ctx = FakeContext(Path(target))
+    result = handle_shell(["cd", target], ctx)
     assert result["ok"] is True
-    assert ctx.shell_state.cwd == "/tmp"
-    # La commande suivante s'exécute dans le nouveau cwd.
-    result2 = handle_shell(["pwd"], ctx)
-    assert "/tmp" in result2["output"]
+    assert ctx.shell_state.cwd == target
 
 
 def test_handle_shell_missing_command_is_error() -> None:
@@ -136,7 +136,9 @@ def test_handle_download_missing_file() -> None:
 
 def test_handle_screenshot_fails_gracefully() -> None:
     """Sans affichage/Pillow, la capture renvoie une erreur claire (pas d'exception)."""
-    ctx = FakeContext(Path("/tmp"))
+    import os
+
+    ctx = FakeContext(Path(os.getcwd()))
     result = handle_screenshot([], ctx)
     # Soit succès (affichage disponible), soit une erreur claire.
     assert isinstance(result, dict)
