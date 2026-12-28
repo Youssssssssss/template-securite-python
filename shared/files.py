@@ -19,7 +19,7 @@ import base64
 import hashlib
 import hmac
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator
 
 from shared.exceptions import ProtocolError
@@ -63,7 +63,16 @@ def resolve_safe_path(root: str | Path, user_path: str) -> Path:
     Neutralise la traversée de répertoire (``..``), les chemins absolus et les
     lettres de lecteur : lève :class:`PathTraversalError` si le chemin résolu
     n'est pas strictement contenu dans la racine.
+
+    Le rejet des chemins absolus et des lettres de lecteur est **multiplateforme**
+    (via ``PureWindowsPath``) : un chemin avec lettre de lecteur (``C:``) ou racine
+    est refusé même sur un OS POSIX, où il ne serait pas « absolu » nativement (un
+    payload forgé pour Windows ne doit pas passer sur un serveur Linux).
     """
+    windows_view = PureWindowsPath(user_path)
+    if windows_view.is_absolute() or windows_view.drive or windows_view.root:
+        raise PathTraversalError(f"chemin hors de la racine autorisée : {user_path!r}")
+
     root_resolved = Path(root).resolve()
     candidate = (root_resolved / user_path).resolve()
     if candidate != root_resolved and root_resolved not in candidate.parents:
