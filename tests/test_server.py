@@ -295,3 +295,23 @@ def test_integration_tls(tls_certs) -> None:
         return client_ctx.wrap_socket(raw, server_hostname="localhost")
 
     _run_end_to_end(server, connect)
+
+
+def test_integration_idle_session_is_dropped() -> None:
+    # idle_timeout court : une session établie mais silencieuse doit être fermée.
+    server = TLSServer(_config(host="127.0.0.1", port=0, idle_timeout=0.5, recv_timeout=0.5))
+    host, port = server.start()
+    conn = socket.create_connection((host, port), timeout=3.0)
+    try:
+        conn.settimeout(3.0)
+        hello = _exchange(conn, make_request(MessageType.HELLO, {}, client_id="idle"))
+        assert hello.type is MessageType.HELLO_ACK
+        assert _wait_until(lambda: len(server.sessions) == 1)
+
+        # On se tait : passé idle_timeout, le serveur ferme la session...
+        assert _wait_until(lambda: len(server.sessions) == 0, timeout=3.0)
+        # ... et côté client la socket est fermée par le serveur (EOF).
+        assert conn.recv(1) == b""
+    finally:
+        conn.close()
+        server.stop()

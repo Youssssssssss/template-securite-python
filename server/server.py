@@ -210,6 +210,10 @@ class TLSServer:
 
     def handle_client(self, raw_sock: socket.socket, addr: tuple[str, int]) -> None:
         """Gère une connexion : handshake TLS, session, boucle de messages."""
+        # Borne le handshake TLS (et la mise en place en clair) : un client qui
+        # ouvre la socket sans jamais finir la poignée de main n'immobilise pas
+        # un thread indéfiniment.
+        raw_sock.settimeout(self.config.recv_timeout)
         try:
             if self._tls_context is not None:
                 conn: socket.socket = self._tls_context.wrap_socket(raw_sock, server_side=True)
@@ -220,7 +224,9 @@ class TLSServer:
             _safe_close(raw_sock)
             return
 
-        conn.settimeout(self.config.recv_timeout)
+        # En régime établi, la socket expire après `idle_timeout` d'inactivité :
+        # une session silencieuse est fermée au lieu de retenir son thread.
+        conn.settimeout(self.config.idle_timeout)
         session = self.sessions.create(addr)
         self.log.info("connexion %s -> %s", session.peer, session.session_id)
         try:
@@ -295,7 +301,11 @@ class TLSServer:
             except IncompleteFrameError:
                 break
             except (TimeoutError, socket.timeout):
-                self.log.info("session %s: délai de lecture dépassé", session.session_id)
+                self.log.info(
+                    "session %s fermée pour inactivité (idle_timeout=%ss)",
+                    session.session_id,
+                    self.config.idle_timeout,
+                )
                 break
             except FrameTooLargeError as exc:
                 self._send(conn, make_error(in_reply_to="", code=exc.code, message=str(exc)))
