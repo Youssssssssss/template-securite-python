@@ -24,6 +24,11 @@ certs/*.csr
 # Fichiers reçus par le serveur (ne pas commiter)
 uploads/
 
+# Artefacts de test client (screenshots, webcam, audio)
+screenshot_*.png
+webcam_*.png
+audio_*.wav
+
 # IDE / OS
 .idea/
 .vscode/

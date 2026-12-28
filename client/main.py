@@ -110,7 +110,6 @@ class RATClient:
                 in_reply_to=msg.request_id,
                 payload=result,
                 session_id=self.session_id,
-                client_id=self.client_id,
             )
             self._send(response)
             return True
